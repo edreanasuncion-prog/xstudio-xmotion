@@ -1,0 +1,5 @@
+-- SUPERSEDED - DO NOT RUN.
+-- This file depended on a `public.profiles` table that does not exist in this project, so it could never have run.
+-- The working, already-applied versions are:
+--   003_taotik_display_rank.sql
+--   004_push_announcements_and_triggers.sql

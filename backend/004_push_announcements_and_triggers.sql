@@ -1,0 +1,18 @@
+-- APPLIED to project hmsdtkjtetsepdvmzuys (migrations "push_tokens_announcements_and_triggers" and
+-- "move_pg_net_to_extensions_schema"). Summary of what exists; the live database is the source of truth.
+--
+-- Tables:    public.push_tokens (RLS: select own; writes only via RPC), public.app_announcements (RLS: read active)
+-- RPCs:      register_push_token, unregister_push_token                          (authenticated)
+--            publish_announcement, retract_announcement                          (authenticated, gated by social_require_super() = Owner or Developer)
+--            get_active_announcements                                            (authenticated)
+--            xs_push_verify(secret)                                              (service_role only)
+-- Private:   private.xs_push_config, Vault secret `xs_push_secret`, private.xs_call_push(jsonb) -> net.http_post
+-- Triggers:  social_notifications AFTER INSERT                                   -> private.xs_push_on_notification()
+--            social_notifications AFTER UPDATE WHEN (type='message' AND created_at changed) -> same function
+--              (repeat chat messages are ON CONFLICT DO UPDATE, which AFTER INSERT never sees)
+--            app_announcements AFTER INSERT                                       -> private.xs_push_on_announcement()
+-- Extension: pg_net (schema extensions)
+-- Also:      social_respond_follow sets xs.skip_push so accepting a follow request does not push to the accepter.
+--
+-- Notification types pushed: like, comment, reply, follow, follow_request, message, message_request, moderation,
+--                            plus announcement / app update to topic `xs-all`.

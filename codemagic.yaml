@@ -1,0 +1,201 @@
+workflows:
+  android-debug-apk:
+    name: X Studio Android Debug APK
+    max_build_duration: 60
+    instance_type: linux_x2
+    environment:
+      java: 17
+      groups:
+        - xstudio_config
+      vars:
+        GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx4096m"
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+        - pattern: master
+          include: true
+          source: true
+    cache:
+      cache_paths:
+        - ~/.gradle/caches
+        - ~/.gradle/wrapper
+    scripts:
+      - name: Generate ephemeral local.properties
+        script: |
+          set -e
+          test -f settings.gradle.kts || { echo "ERROR: settings.gradle.kts not found at repository root"; exit 1; }
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+          [ -n "$SUPABASE_URL" ] && echo "SUPABASE_URL=$SUPABASE_URL" >> local.properties
+          [ -n "$SUPABASE_ANON_KEY" ] && echo "SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY" >> local.properties
+          [ -n "$XSTUDIO_API_BASE_URL" ] && echo "XSTUDIO_API_BASE_URL=$XSTUDIO_API_BASE_URL" >> local.properties
+          if { [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; } && [ -z "$XSTUDIO_API_BASE_URL" ]; then
+            echo "WARNING: Supabase configuration is missing."
+          fi
+
+      - name: Initialize & Verify Official Gradle 8.9 Wrapper
+        script: |
+          set -e
+          chmod +x ./gradlew
+          ./gradlew --version
+
+      - name: Run JVM Unit Tests
+        script: |
+          set -e
+          ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Build Debug APK
+        script: |
+          set -e
+          ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Verify Generated Debug APK Artifact
+        script: |
+          set -e
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK_PATH"
+          ls -lh "$APK_PATH"
+
+    artifacts:
+      - app/build/outputs/apk/debug/*.apk
+      - app/build/reports/**
+      - app/build/test-results/**
+
+  android-release-apk:
+    name: X Studio Android Release APK
+    max_build_duration: 90
+    instance_type: linux_x2
+
+    environment:
+      java: 17
+
+      groups:
+        - xstudio_config
+
+      vars:
+        GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx4096m"
+
+      # YOUR PERMANENT RELEASE KEYSTORE
+      android_signing:
+        - xstudio_keystore
+
+    triggering:
+      events:
+        - tag
+      tag_patterns:
+        - pattern: "v*"
+          include: true
+
+    cache:
+      cache_paths:
+        - ~/.gradle/caches
+        - ~/.gradle/wrapper
+
+    scripts:
+
+      - name: Refuse privileged keys, then write local.properties
+        script: |
+          set -e
+          test -f settings.gradle.kts || { echo "ERROR: settings.gradle.kts not found"; exit 1; }
+
+          python3 - <<'PY'
+          import os, base64, json, sys
+
+          key = os.environ.get("SUPABASE_ANON_KEY", "")
+
+          try:
+              part = key.split(".")[1]
+              part += "=" * (-len(part) % 4)
+              role = json.loads(base64.urlsafe_b64decode(part)).get("role")
+          except Exception:
+              role = None
+
+          if role == "service_role":
+              print("ERROR: SUPABASE_ANON_KEY contains a privileged service_role key.")
+              sys.exit(1)
+          PY
+
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+
+          [ -n "$SUPABASE_URL" ] && echo "SUPABASE_URL=$SUPABASE_URL" >> local.properties
+          [ -n "$SUPABASE_ANON_KEY" ] && echo "SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY" >> local.properties
+          [ -n "$XSTUDIO_API_BASE_URL" ] && echo "XSTUDIO_API_BASE_URL=$XSTUDIO_API_BASE_URL" >> local.properties
+
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "WARNING: Supabase configuration is missing."
+          fi
+
+      - name: Add Firebase config
+        script: |
+          set -e
+
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            echo "$GOOGLE_SERVICES_JSON" | base64 --decode > app/google-services.json
+
+            grep -q '"project_id"' app/google-services.json || {
+              echo "ERROR: Invalid google-services.json"
+              exit 1
+            }
+
+            echo "Firebase configuration installed."
+          else
+            echo "ERROR: GOOGLE_SERVICES_JSON is missing."
+            exit 1
+          fi
+
+      - name: Initialize & Verify Gradle Wrapper
+        script: |
+          set -e
+          chmod +x ./gradlew
+          ./gradlew --version
+
+      - name: Run JVM Unit Tests
+        script: |
+          set -e
+          ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Build Signed Release APK
+        script: |
+          set -e
+          ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Verify Release APK Signature
+        script: |
+          set -e
+
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+
+          test -f "$APK" || {
+            echo "ERROR: Release APK not found."
+            exit 1
+          }
+
+          ls -lh "$APK"
+
+          APKSIGNER=$(ls "$ANDROID_SDK_ROOT"/build-tools/*/apksigner 2>/dev/null | tail -n 1 || true)
+
+          if [ -z "$APKSIGNER" ]; then
+            echo "ERROR: apksigner not found."
+            exit 1
+          fi
+
+          "$APKSIGNER" verify --print-certs "$APK"
+
+          mkdir -p /tmp/apkscan
+          unzip -q -o "$APK" -d /tmp/apkscan
+
+          if grep -rl -e "BEGIN PRIVATE KEY" -e '"type": "service_account"' -e '"type":"service_account"' /tmp/apkscan 2>/dev/null | grep -q .; then
+            echo "ERROR: Sensitive credentials found inside APK."
+            exit 1
+          fi
+
+          echo "Release APK verification completed."
+
+    artifacts:
+      - app/build/outputs/apk/release/*.apk
+      - app/build/outputs/mapping/release/mapping.txt
+      - app/build/reports/**
+      - app/build/test-results/**
