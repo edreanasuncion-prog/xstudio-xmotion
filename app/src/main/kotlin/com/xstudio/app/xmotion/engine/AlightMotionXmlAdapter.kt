@@ -1,4 +1,3 @@
-
 package com.xstudio.app.xmotion.engine
 
 import com.xstudio.app.xmotion.model.AnimatableProperty
